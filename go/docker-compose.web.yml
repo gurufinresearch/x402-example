@@ -1,0 +1,22 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    # env_file: .env
+    environment:
+      PORT: "4021"
+      FACILITATOR_URL: "http://x402-facilitator:4020"
+
+  client-web:
+    build:
+      context: .
+      dockerfile: client-web/Dockerfile
+    env_file: .env
+    environment:
+      SERVER_URL: http://server:4021
+      WEB_PORT: "4022"
+    ports:
+      - "4022:4022"
+    depends_on:
+      - server

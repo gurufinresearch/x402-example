@@ -232,7 +232,7 @@
 
     if (!ethereum || typeof ethereum.request !== 'function') {
       throw new Error(
-        'Connect MetaMask (personal_sign) or set window.__WAUTH_PRIVATE_KEY__ for local EIP-191 signing'
+        'Connect a wallet (personal_sign) or set window.__WAUTH_PRIVATE_KEY__ for local EIP-191 signing'
       );
     }
 

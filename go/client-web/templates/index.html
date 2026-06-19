@@ -6,6 +6,7 @@
   <title>x402 Payment Demo</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.13.4/ethers.umd.min.js"></script>
   <script src="/static/wauth-sign.js"></script>
+  <script src="/static/walletconnect-bridge.js"></script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -70,6 +71,22 @@
       font-size: 0.8rem; padding: 0; outline: none; cursor: pointer;
     }
 
+    .wallet-selector {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 20px; padding: 6px 14px; font-size: 0.8rem;
+      color: var(--text-dim); margin-top: 12px; margin-left: 10px;
+    }
+
+    .wallet-selector label { color: var(--text-dim); font-size: 0.78rem; }
+
+    .wallet-selector select {
+      background: transparent; border: none; color: var(--text);
+      font-size: 0.8rem; padding: 0; outline: none; cursor: pointer;
+    }
+
+    .wallet-selector select:disabled { opacity: 0.6; cursor: not-allowed; }
+
     /* Wallet panel */
     .wallet-panel {
       background: var(--surface); border: 1px solid var(--border);
@@ -114,16 +131,19 @@
 
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    .no-metamask {
+    .wallet-hint {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 40px; text-align: center;
-      margin-bottom: 28px;
+      border-radius: var(--radius); padding: 14px 20px; margin-bottom: 28px;
+      font-size: 0.85rem; color: var(--text-dim);
     }
 
-    .no-metamask p { color: var(--text-dim); margin-bottom: 16px; }
+    .wallet-hint a { color: var(--blue); text-decoration: none; }
+    .wallet-hint a:hover { text-decoration: underline; }
 
-    .no-metamask a { color: var(--blue); text-decoration: none; }
-    .no-metamask a:hover { text-decoration: underline; }
+    .btn-outline {
+      background: transparent; border: 1px solid var(--border); color: var(--text-dim);
+    }
+    .btn-outline:hover { border-color: var(--blue); color: var(--text); background: var(--surface2); }
 
     /* Endpoint cards */
     .grid {
@@ -280,34 +300,56 @@
 
     footer a { color: var(--blue); text-decoration: none; }
     footer a:hover { text-decoration: underline; }
+
+    .wc-qr-overlay {
+      display: none; position: fixed; inset: 0; z-index: 10000;
+      background: rgba(0, 0, 0, 0.75); align-items: center; justify-content: center;
+      padding: 24px;
+    }
+    .wc-qr-overlay.visible { display: flex; }
+    .wc-qr-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 28px 32px; text-align: center;
+      max-width: 360px; width: 100%;
+    }
+    .wc-qr-card h3 { font-size: 1.05rem; margin-bottom: 16px; font-weight: 600; }
+    .wc-qr-card #wc-qr-mount {
+      display: inline-block; padding: 12px; background: #fff; border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    .wc-qr-hint { font-size: 0.82rem; color: var(--text-dim); margin-bottom: 16px; }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <h1>x402 Payment Demo</h1>
-      <p>Pay-per-request API with MetaMask &mdash; EVM (EIP-3009) or Cosmos native <code>x/wauth</code></p>
+      <p>Pay-per-request API with MetaMask or WalletConnect &mdash; EVM (EIP-3009) or Cosmos native <code>x/wauth</code></p>
       <div class="network-badge"><span class="dot"></span> <span id="network-badge-label">Gurufin Testnet</span></div>
       <div class="network-selector">
         <label for="network-select">Network:</label>
         <select id="network-select" onchange="onNetworkSelectChange()">
           <option value="guru-testnet">Gurufin Testnet (EVM)</option>
           <option value="eth-sepolia">ETH Sepolia (EVM)</option>
-          <option value="wauth-testnet">Wauth Testnet (Cosmos native)</option>
+          <option value="wauth-testnet">Wauth Testnet (local dev / Cosmos)</option>
+        </select>
+      </div>
+      <div class="wallet-selector">
+        <label for="wallet-type-select">Wallet:</label>
+        <select id="wallet-type-select" onchange="onWalletTypeChange()">
+          <option value="walletconnect" selected>WalletConnect</option>
+          <option value="metamask">MetaMask</option>
         </select>
       </div>
     </header>
 
-    <!-- No MetaMask -->
-    <div class="no-metamask" id="no-metamask" style="display:none">
-      <p>MetaMask not detected. Install it to use this demo.</p>
-      <a href="https://metamask.io/download/" target="_blank">Install MetaMask</a>
-    </div>
+    <div class="wallet-hint" id="wallet-hint" style="display:none"></div>
 
     <!-- Wallet Panel -->
-    <div class="wallet-panel" id="wallet-panel" style="display:none">
+    <div class="wallet-panel" id="wallet-panel">
       <div class="wallet-info">
         <button class="btn" id="connect-btn" onclick="connectWallet()">Connect Wallet</button>
+        <button class="btn btn-outline" id="disconnect-btn" onclick="disconnectWallet()" style="display:none" title="Disconnect and clear cached wallet session">Disconnect</button>
         <span class="wallet-addr" id="wallet-addr"></span>
         <span class="wallet-balance">
           <span id="wallet-balance">KRGX: <span>--</span></span>
@@ -396,6 +438,15 @@
       </div>
     </div>
 
+    <div id="wc-qr-modal" class="wc-qr-overlay" role="dialog" aria-modal="true" aria-labelledby="wc-qr-title">
+      <div class="wc-qr-card">
+        <h3 id="wc-qr-title">Scan with your wallet</h3>
+        <div id="wc-qr-mount"></div>
+        <p class="wc-qr-hint">Open a WalletConnect-compatible app and scan the QR code</p>
+        <button type="button" class="btn btn-outline" onclick="cancelWcQr()">Cancel</button>
+      </div>
+    </div>
+
     <footer>
       Powered by <a href="https://github.com/gurufinresearch/x402" target="_blank">x402</a> &middot;
       <span id="footer-network">Gurufin Testnet (eip155:631)</span> &middot; ETH Sepolia &middot; Wauth (cevm:9001) &middot;
@@ -441,16 +492,17 @@ const NETWORKS = {
     kind:           'wauth',
     label:          'Wauth Testnet (Cosmos native)',
     caip2:          'cevm:9001',
-    chainIdHex:     '0x2329',
-    chainIdDec:     9001,
+    chainIdHex:     '0x40000',
+    chainIdDec:     262144,
     chainName:      'Guru Local',
-    rpcUrls:        ['http://127.0.0.1:8545'],
-    cosmosRestUrl:  'http://127.0.0.1:1317',
+    localOnly:      true,
+    rpcUrls:        ['https://x402-rpc.gurufin.io'],
+    cosmosRestUrl:  'http://facilitator.gurufin.io:1317',
     explorerUrl:    'https://tscan.gurufin.io',
     explorerTxPath: '/transactions/',
     nativeCurrency: { name: 'Test Coin', symbol: 'TEST', decimals: 18 },
     krgxAddress:    '0x0000000000000000000000000000000000000000',
-    wauthChainId:   '9001',
+    wauthChainId:   '262144',
     bech32Prefix:   'cosmos',
     coinDenom:      'atest',
     costLabel:      '100 atest',
@@ -460,11 +512,40 @@ const NETWORKS = {
 
 const USDC_DECIMALS = 6;
 const ERC20_ABI = ['function balanceOf(address) view returns (uint256)'];
+const WALLETCONNECT_PROJECT_ID = {{ .WalletConnectProjectID }};
+const WAUTH_EVM_RPC_URL = {{ .WauthEvmRpcURL }};
+const WAUTH_COSMOS_REST_URL = {{ .WauthCosmosRestURL }};
 
-let provider      = null;
-let signer        = null;
-let walletAddress = null;
+if (WAUTH_EVM_RPC_URL) {
+  NETWORKS['wauth-testnet'].rpcUrls = [WAUTH_EVM_RPC_URL];
+  NETWORKS['wauth-testnet'].localOnly = false;
+}
+if (WAUTH_COSMOS_REST_URL) {
+  NETWORKS['wauth-testnet'].cosmosRestUrl = WAUTH_COSMOS_REST_URL;
+}
+
+let provider           = null;
+let signer             = null;
+let walletAddress      = null;
 let selectedNetworkKey = 'guru-testnet';
+let walletType         = null; // 'metamask' | 'walletconnect'
+let eip1193Provider    = null;
+let wcProvider         = null;
+let wcProviderInit     = null;
+let wcResetting        = false;
+let suppressWcDisconnectUi = false;
+
+function activeEip1193() {
+  return eip1193Provider;
+}
+
+function selectedWalletType() {
+  return document.getElementById('wallet-type-select').value;
+}
+
+function walletLabel() {
+  return walletType === 'walletconnect' ? 'WalletConnect' : 'MetaMask';
+}
 
 function activeNetwork() {
   return NETWORKS[selectedNetworkKey];
@@ -474,38 +555,110 @@ function isWauthNetwork(net) {
   return net && net.kind === 'wauth';
 }
 
+function isLocalRpcUrl(url) {
+  var s = String(url || '');
+  return /^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])([:/]|$)/i.test(s);
+}
+
+/** RPC URLs mobile wallets accept for wallet_addEthereumChain (HTTPS, not localhost). */
+function walletSafeRpcUrls(net) {
+  return (net.rpcUrls || []).filter(function (u) {
+    return typeof u === 'string' && u.startsWith('https://') && !isLocalRpcUrl(u);
+  });
+}
+
+function rpcUrlsForWalletAdd(net, wt) {
+  if (wt === 'walletconnect') {
+    return walletSafeRpcUrls(net);
+  }
+  return net.rpcUrls || [];
+}
+
+function walletConnectBlockedReason(net, wt) {
+  if (wt !== 'walletconnect' || !net) return null;
+  if (walletSafeRpcUrls(net).length > 0) return null;
+  var rpc = (net.rpcUrls && net.rpcUrls[0]) || 'unknown';
+  if (isLocalRpcUrl(rpc)) {
+    return (
+      net.label + ' uses a local RPC (' + rpc + '). Mobile wallets via WalletConnect cannot reach ' +
+      'localhost on your computer and require an HTTPS RPC URL. Use MetaMask in this browser on the ' +
+      'same machine as your node, or set WAUTH_EVM_RPC_URL in client-web/.env to a public/tunneled ' +
+      'HTTPS endpoint (e.g. ngrok http 8545).'
+    );
+  }
+  return (
+    net.label + ' RPC (' + rpc + ') is not HTTPS. WalletConnect requires an HTTPS RPC URL. ' +
+    'Set WAUTH_EVM_RPC_URL in client-web/.env to an HTTPS endpoint, or use MetaMask directly in this browser.'
+  );
+}
+
+function updateWalletHint() {
+  const hint = document.getElementById('wallet-hint');
+  const type = selectedWalletType();
+  if (walletAddress) {
+    hint.style.display = 'none';
+    return;
+  }
+  if (type === 'metamask' && !window.ethereum) {
+    hint.style.display = 'block';
+    hint.innerHTML =
+      'MetaMask extension not detected. Install <a href="https://metamask.io/download/" target="_blank">MetaMask</a> ' +
+      'or choose <strong>WalletConnect</strong> to connect a mobile wallet.';
+    return;
+  }
+  if (type === 'walletconnect' && !WALLETCONNECT_PROJECT_ID) {
+    hint.style.display = 'block';
+    hint.innerHTML =
+      'WalletConnect requires <code>WALLETCONNECT_PROJECT_ID</code> in the server <code>.env</code> ' +
+      '(create a project at <a href="https://cloud.reown.com" target="_blank">cloud.reown.com</a>).';
+    return;
+  }
+  var wcBlock = walletConnectBlockedReason(activeNetwork(), type);
+  if (wcBlock) {
+    hint.style.display = 'block';
+    hint.textContent = wcBlock;
+    return;
+  }
+  hint.style.display = 'none';
+}
+
 // ── Initialization ──
 
 window.addEventListener('DOMContentLoaded', async () => {
   updateNetworkLabels();
   updateCostBadges();
+  updateWalletHint();
 
-  if (!window.ethereum) {
-    document.getElementById('no-metamask').style.display = 'block';
-    return;
-  }
-  document.getElementById('wallet-panel').style.display = 'flex';
-
-  window.ethereum.on('accountsChanged', (accounts) => {
-    if (accounts.length === 0) { disconnectUI(); return; }
-    walletAddress = accounts[0];
-    updateWalletUI();
-  });
-  window.ethereum.on('chainChanged', () => {
-    // Re-create provider when MetaMask switches chain externally
-    if (walletAddress) {
+  if (window.ethereum) {
+    window.ethereum.on('accountsChanged', (accounts) => {
+      if (walletType !== 'metamask') return;
+      if (accounts.length === 0) { disconnectUI(); return; }
+      walletAddress = accounts[0];
+      updateWalletUI();
+    });
+    window.ethereum.on('chainChanged', () => {
+      if (walletType !== 'metamask' || !walletAddress) return;
       provider = new ethers.BrowserProvider(window.ethereum);
       provider.getSigner().then(s => { signer = s; });
       updateWalletUI();
-    }
-  });
+    });
 
-  // Auto-reconnect if already connected
-  const accounts = await window.ethereum.request({ method: 'eth_accounts' });
-  if (accounts.length > 0) {
-    await initProvider(accounts[0]);
+    if (selectedWalletType() === 'metamask') {
+      try {
+        const accounts = await window.ethereum.request({ method: 'eth_accounts' });
+        if (accounts.length > 0) {
+          eip1193Provider = window.ethereum;
+          walletType = 'metamask';
+          await initProvider(accounts[0]);
+        }
+      } catch (_) { /* ignore */ }
+    }
   }
 });
+
+function onWalletTypeChange() {
+  updateWalletHint();
+}
 
 // ── Network Selector ──
 
@@ -513,8 +666,11 @@ function onNetworkSelectChange() {
   selectedNetworkKey = document.getElementById('network-select').value;
   updateNetworkLabels();
   updateCostBadges();
+  updateWalletHint();
   if (walletAddress) {
-    ensureSelectedNetwork().then(() => updateWalletUI());
+    ensureSelectedNetwork().then(() => updateWalletUI()).catch(function (e) {
+      addLog('Network switch failed — ' + (e.message || String(e)), 'err');
+    });
   }
 }
 
@@ -534,17 +690,261 @@ function updateCostBadges() {
 // ── Wallet Connection ──
 
 async function connectWallet() {
+  const type = selectedWalletType();
+  const blockReason = walletConnectBlockedReason(activeNetwork(), type);
+  if (blockReason) {
+    addLog(blockReason, 'err');
+    updateWalletHint();
+    return;
+  }
   try {
-    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
-    await initProvider(accounts[0]);
-    addLog('Wallet connected: ' + shortAddr(walletAddress), 'ok');
+    if (type === 'walletconnect') {
+      await connectWalletConnect();
+    } else {
+      await connectMetaMask();
+    }
+    document.getElementById('wallet-type-select').disabled = true;
+    document.getElementById('disconnect-btn').style.display = 'inline-flex';
+    document.getElementById('wallet-hint').style.display = 'none';
+    addLog('Wallet connected via ' + walletLabel() + ': ' + shortAddr(walletAddress), 'ok');
   } catch (e) {
-    addLog('Wallet connection rejected', 'err');
+    const msg = e.message || String(e);
+    if (msg.includes('user rejected') || msg.includes('ACTION_REJECTED') || msg.includes('User closed')) {
+      addLog('Wallet connection rejected', 'warn');
+    } else {
+      addLog('Wallet connection failed — ' + msg, 'err');
+    }
   }
 }
 
+async function connectMetaMask() {
+  if (!window.ethereum) {
+    throw new Error('MetaMask not detected — install the extension or use WalletConnect');
+  }
+  eip1193Provider = window.ethereum;
+  walletType = 'metamask';
+  const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+  await initProvider(accounts[0]);
+}
+
+async function showWcQrModal(uri) {
+  if (typeof WalletConnectBridge === 'undefined') return;
+  var overlay = document.getElementById('wc-qr-modal');
+  var mount = document.getElementById('wc-qr-mount');
+  mount.innerHTML = '';
+  overlay.classList.add('visible');
+  await WalletConnectBridge.ensureQrLib();
+  if (typeof QRCode === 'undefined') {
+    mount.textContent = 'QR library failed to load';
+    return;
+  }
+  new QRCode(mount, { text: uri, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
+}
+
+function hideWcQrModal() {
+  var overlay = document.getElementById('wc-qr-modal');
+  overlay.classList.remove('visible');
+  document.getElementById('wc-qr-mount').innerHTML = '';
+}
+
+function cancelWcQr() {
+  resetWalletConnectSession().catch(function () { /* ignore */ });
+}
+
+function isWalletConnectStorageKey(key) {
+  if (!key) return false;
+  var k = key.toLowerCase();
+  return (
+    k.indexOf('walletconnect') !== -1 ||
+    k.indexOf('wc@2:') === 0 ||
+    k.indexOf('wcm_') === 0 ||
+    k.indexOf('@walletconnect') !== -1 ||
+    k.indexOf('reown') !== -1
+  );
+}
+
+function clearWalletConnectStorage() {
+  [window.localStorage, window.sessionStorage].forEach(function (store) {
+    if (!store) return;
+    var keys = [];
+    for (var i = 0; i < store.length; i++) {
+      keys.push(store.key(i));
+    }
+    keys.forEach(function (key) {
+      if (isWalletConnectStorageKey(key)) store.removeItem(key);
+    });
+  });
+}
+
+async function clearWalletConnectIndexedDB() {
+  if (!window.indexedDB || typeof indexedDB.databases !== 'function') return;
+  try {
+    var dbs = await indexedDB.databases();
+    await Promise.all(
+      dbs.map(function (db) {
+        if (!db.name || !isWalletConnectStorageKey(db.name)) {
+          return Promise.resolve();
+        }
+        return new Promise(function (resolve) {
+          var req = indexedDB.deleteDatabase(db.name);
+          req.onsuccess = req.onerror = req.onblocked = function () { resolve(); };
+        });
+      })
+    );
+  } catch (_) { /* ignore */ }
+}
+
+async function clearWalletConnectCache() {
+  clearWalletConnectStorage();
+  await clearWalletConnectIndexedDB();
+}
+
+async function resetWalletConnectSession() {
+  if (wcResetting) return;
+  wcResetting = true;
+  hideWcQrModal();
+  try {
+    if (wcProvider) {
+      try {
+        if (typeof wcProvider.removeAllListeners === 'function') {
+          wcProvider.removeAllListeners();
+        }
+      } catch (_) { /* ignore */ }
+      try {
+        if (wcProvider.session) {
+          await wcProvider.disconnect();
+        }
+      } catch (_) { /* ignore */ }
+      wcProvider = null;
+    }
+    wcProviderInit = null;
+    await clearWalletConnectCache();
+  } finally {
+    wcResetting = false;
+  }
+}
+
+async function getWalletConnectProvider() {
+  if (!WALLETCONNECT_PROJECT_ID) {
+    throw new Error('WALLETCONNECT_PROJECT_ID is not configured on the server');
+  }
+  if (typeof WalletConnectBridge === 'undefined') {
+    throw new Error('WalletConnect bridge script failed to load');
+  }
+  if (wcProvider) return wcProvider;
+
+  if (!wcProviderInit) {
+    wcProviderInit = (async function () {
+      var EthereumProvider = await WalletConnectBridge.getEthereumProviderClass();
+      // Exclude wauth chains — they use personal_sign, not EVM chain switching,
+      // and including their chainId causes WalletConnect to route eth calls to
+      // the wauth RPC URL, which fails with a CORS/network error in the browser.
+      var evmNetworks = Object.keys(NETWORKS).filter(function (k) { return !isWauthNetwork(NETWORKS[k]); });
+      var chainIds = evmNetworks.map(function (k) { return NETWORKS[k].chainIdDec; });
+      var primary = chainIds[0];
+      var optional = chainIds.filter(function (id) { return id !== primary; });
+
+      wcProvider = await EthereumProvider.init({
+        projectId: WALLETCONNECT_PROJECT_ID,
+        chains: [primary],
+        optionalChains: optional,
+        showQrModal: false,
+        metadata: {
+          name: 'x402 Payment Demo',
+          description: 'Pay-per-request API with x402',
+          url: window.location.origin,
+          icons: [window.location.origin + '/favicon.ico'],
+        },
+      });
+
+      wcProvider.on('display_uri', function (uri) {
+        showWcQrModal(uri);
+      });
+      wcProvider.on('connect', function () {
+        hideWcQrModal();
+      });
+      wcProvider.on('accountsChanged', function (accounts) {
+        if (walletType !== 'walletconnect') return;
+        if (!accounts || accounts.length === 0) {
+          resetWalletConnectSession().then(disconnectUI);
+          return;
+        }
+        walletAddress = accounts[0];
+        updateWalletUI();
+      });
+      wcProvider.on('chainChanged', function () {
+        if (walletType !== 'walletconnect' || !walletAddress) return;
+        provider = new ethers.BrowserProvider(wcProvider);
+        provider.getSigner().then(function (s) { signer = s; });
+        updateWalletUI();
+      });
+      wcProvider.on('disconnect', function () {
+        if (suppressWcDisconnectUi || wcResetting || walletType !== 'walletconnect') return;
+        resetWalletConnectSession().then(disconnectUI);
+      });
+
+      return wcProvider;
+    })();
+  }
+  return wcProviderInit;
+}
+
+async function connectWalletConnect() {
+  var wc = await getWalletConnectProvider();
+  try {
+    await wc.connect();
+  } finally {
+    hideWcQrModal();
+  }
+  eip1193Provider = wc;
+  walletType = 'walletconnect';
+  var accounts = wc.accounts;
+  if (!accounts || accounts.length === 0) {
+    // Some wallets (e.g. Keplr mobile) approve only the optional chains, not the
+    // primary chain. The SDK leaves wc.accounts empty in that case, but the
+    // accounts are present in the raw session namespace. Parse them directly.
+    var nsAccts = (
+      wc.session &&
+      wc.session.namespaces &&
+      wc.session.namespaces.eip155 &&
+      wc.session.namespaces.eip155.accounts
+    ) || [];
+    // Each entry is "eip155:<chainId>:<address>" - extract the address part.
+    accounts = nsAccts
+      .map(function (a) { return a.split(':').pop(); })
+      .filter(function (a) { return a && a.startsWith('0x'); });
+  }
+  if (!accounts || accounts.length === 0) {
+    throw new Error('WalletConnect returned no accounts');
+  }
+  await initProvider(accounts[0]);
+}
+
+async function disconnectWallet() {
+  var type = walletType;
+  suppressWcDisconnectUi = true;
+  try {
+    if (type === 'walletconnect') {
+      await resetWalletConnectSession();
+    } else if (type === 'metamask' && window.ethereum) {
+      try {
+        await window.ethereum.request({
+          method: 'wallet_revokePermissions',
+          params: [{ eth_accounts: {} }],
+        });
+      } catch (_) { /* not supported by all wallets */ }
+    }
+  } finally {
+    suppressWcDisconnectUi = false;
+  }
+  disconnectUI();
+  addLog('Wallet disconnected — session cleared', 'info');
+}
+
 async function initProvider(account) {
-  provider = new ethers.BrowserProvider(window.ethereum);
+  const eth = activeEip1193();
+  if (!eth) throw new Error('No wallet provider');
+  provider = new ethers.BrowserProvider(eth);
   signer = await provider.getSigner();
   walletAddress = account;
   await ensureSelectedNetwork();
@@ -552,31 +952,81 @@ async function initProvider(account) {
 }
 
 async function ensureSelectedNetwork() {
+  const eth = activeEip1193();
+  if (!eth) throw new Error('No wallet provider');
   const net = activeNetwork();
-  const chainId = await window.ethereum.request({ method: 'eth_chainId' });
+  const wt = walletType || selectedWalletType();
+  const blockReason = walletConnectBlockedReason(net, wt);
+  if (blockReason) throw new Error(blockReason);
+
+  // Wauth signing uses personal_sign on any EVM chain — no chain switch needed.
+  if (isWauthNetwork(net)) return;
+
+  const chainId = await eth.request({ method: 'eth_chainId' });
   if (chainId === net.chainIdHex) return;
   try {
-    await window.ethereum.request({
+    await eth.request({
       method: 'wallet_switchEthereumChain',
       params: [{ chainId: net.chainIdHex }],
     });
   } catch (e) {
     if (e.code === 4902) {
-      await window.ethereum.request({
+      const rpcUrls = rpcUrlsForWalletAdd(net, wt);
+      if (wt === 'walletconnect' && rpcUrls.length === 0) {
+        throw new Error(blockReason || 'No HTTPS RPC URL configured for WalletConnect');
+      }
+      await eth.request({
         method: 'wallet_addEthereumChain',
         params: [{
           chainId:        net.chainIdHex,
           chainName:      net.chainName,
           nativeCurrency: net.nativeCurrency,
-          rpcUrls:        net.rpcUrls,
+          rpcUrls:        rpcUrls,
           blockExplorerUrls: [net.explorerUrl],
         }],
       });
+    } else {
+      throw e;
     }
   }
-  // Re-create provider after chain switch
-  provider = new ethers.BrowserProvider(window.ethereum);
+  provider = new ethers.BrowserProvider(eth);
   signer = await provider.getSigner();
+}
+
+/** Direct chain RPC for read-only calls (avoids WalletConnect rpc.walletconnect.org on custom chains). */
+const readProviderCache = {};
+
+function networkReadRpcUrl(net) {
+  var safe = walletSafeRpcUrls(net);
+  if (safe.length > 0) return safe[0];
+  var urls = net.rpcUrls || [];
+  for (var i = 0; i < urls.length; i++) {
+    if (urls[i]) return urls[i];
+  }
+  return null;
+}
+
+function getNetworkReadProvider(net) {
+  var rpcUrl = networkReadRpcUrl(net);
+  if (!rpcUrl) return null;
+  var key = net.caip2 + '|' + rpcUrl;
+  if (!readProviderCache[key]) {
+    readProviderCache[key] = new ethers.JsonRpcProvider(rpcUrl, {
+      chainId: net.chainIdDec,
+      name: net.chainName || 'network',
+    });
+  }
+  return readProviderCache[key];
+}
+
+async function fetchErc20Balance(net, ownerAddress) {
+  var readProv = getNetworkReadProvider(net);
+  if (!readProv) {
+    if (!provider) throw new Error('No RPC URL configured for balance');
+    readProv = provider;
+  }
+  var token = new ethers.Contract(net.krgxAddress, ERC20_ABI, readProv);
+  return token.balanceOf(ownerAddress);
 }
 
 /** Cosmos bank module: native denom balance via REST (LCD), not ERC-20. */
@@ -601,10 +1051,12 @@ async function walletBech32ForNetwork(net) {
 async function updateWalletUI() {
   if (!walletAddress) return;
   const btn = document.getElementById('connect-btn');
-  btn.textContent = shortAddr(walletAddress);
+  btn.textContent = shortAddr(walletAddress) + ' (' + walletLabel() + ')';
   btn.style.background = 'var(--surface2)';
   btn.style.border = '1px solid var(--border)';
   btn.onclick = null;
+  document.getElementById('wallet-type-select').disabled = true;
+  document.getElementById('disconnect-btn').style.display = 'inline-flex';
 
   const net = activeNetwork();
   const sym = net.balanceLabel || 'KRGX';
@@ -619,8 +1071,7 @@ async function updateWalletUI() {
       document.getElementById('wallet-balance').innerHTML =
         sym + ': <span>' + parseFloat(formatted).toFixed(4) + '</span>';
     } else {
-      const usdc = new ethers.Contract(net.krgxAddress, ERC20_ABI, provider);
-      const bal = await usdc.balanceOf(walletAddress);
+      const bal = await fetchErc20Balance(net, walletAddress);
       const formatted = ethers.formatUnits(bal, USDC_DECIMALS);
       document.getElementById('wallet-balance').innerHTML =
         sym + ': <span>' + parseFloat(formatted).toFixed(4) + '</span>';
@@ -631,7 +1082,7 @@ async function updateWalletUI() {
 }
 
 async function refreshBalance() {
-  if (!walletAddress || !provider) return;
+  if (!walletAddress) return;
 
   const btn = document.querySelector('.refresh-btn');
   btn.style.transform = "rotate(360deg)";
@@ -650,15 +1101,14 @@ async function refreshBalance() {
         sym + ': <span>' + parseFloat(formatted).toFixed(4) + '</span>';
       addLog('Balance refreshed (Cosmos bank / ' + denom + ')', 'info');
     } else {
-      const usdc = new ethers.Contract(net.krgxAddress, ERC20_ABI, provider);
-      const bal = await usdc.balanceOf(walletAddress);
+      const bal = await fetchErc20Balance(net, walletAddress);
       const formatted = ethers.formatUnits(bal, USDC_DECIMALS);
       document.getElementById('wallet-balance').innerHTML =
         sym + ': <span>' + parseFloat(formatted).toFixed(4) + '</span>';
       addLog('Balance refreshed', 'info');
     }
   } catch (e) {
-    addLog('Failed to refresh balance', 'err');
+    addLog('Failed to refresh balance — ' + (e.message || String(e)), 'err');
   }
 
   setTimeout(() => {
@@ -667,14 +1117,26 @@ async function refreshBalance() {
 }
 
 function disconnectUI() {
-  walletAddress = null; signer = null; provider = null;
+  walletAddress = null;
+  signer = null;
+  provider = null;
+  eip1193Provider = null;
+  walletType = null;
+  Object.keys(readProviderCache).forEach(function (k) { delete readProviderCache[k]; });
+
   const btn = document.getElementById('connect-btn');
   btn.textContent = 'Connect Wallet';
-  btn.style.background = ''; btn.style.border = '';
+  btn.style.background = '';
+  btn.style.border = '';
   btn.onclick = connectWallet;
+  btn.style.display = 'inline-flex';
+
+  document.getElementById('disconnect-btn').style.display = 'none';
+  document.getElementById('wallet-type-select').disabled = false;
   document.getElementById('wallet-addr').textContent = '';
   const sym = (activeNetwork().balanceLabel || 'KRGX');
   document.getElementById('wallet-balance').innerHTML = sym + ': <span>--</span>';
+  updateWalletHint();
 }
 
 // ── Payment Flow ──
@@ -690,7 +1152,9 @@ async function signCosmosTx(ctx) {
   if (typeof WauthSign === 'undefined') {
     throw new Error('WauthSign not loaded (/static/wauth-sign.js)');
   }
-  return WauthSign.signAuthorization(window.ethereum, ctx.walletAddress, ctx.authorization);
+  const eth = activeEip1193();
+  if (!eth) throw new Error('Connect your wallet first');
+  return WauthSign.signAuthorization(eth, ctx.walletAddress, ctx.authorization);
 }
 
 async function payAndFetchCosmos(endpoint, net, path, paymentRequired, req, card, btn, btnLabel, stepEl, resultEl, setStep) {
@@ -704,10 +1168,12 @@ async function payAndFetchCosmos(endpoint, net, path, paymentRequired, req, card
     extra:             req.extra || {},
   };
 
-  setStep('<span class="active">Confirm wallet & nonce in MetaMask...</span>');
+  setStep('<span class="active">Confirm wallet &amp; nonce in your wallet...</span>');
   btnLabel.innerHTML = '<span class="spinner"></span> Confirm...';
 
-  await window.ethereum.request({ method: 'eth_requestAccounts' });
+  const eth = activeEip1193();
+  if (!eth) throw new Error('Connect your wallet first');
+  await eth.request({ method: 'eth_requestAccounts' });
 
   const { bech32 } = await import('https://esm.sh/bech32@2.0.0');
   const prefix = net.bech32Prefix || 'cosmos';
@@ -745,7 +1211,7 @@ async function payAndFetchCosmos(endpoint, net, path, paymentRequired, req, card
       return b.toString(16).padStart(2, '0');
     }).join('');
   try {
-    await window.ethereum.request({
+    await eth.request({
       method: 'personal_sign',
       params: [bindMessage, walletAddress],
     });
@@ -831,8 +1297,8 @@ async function payAndFetchCosmos(endpoint, net, path, paymentRequired, req, card
 }
 
 async function payAndFetchEvm(endpoint, net, path, paymentRequired, req, card, btn, btnLabel, stepEl, resultEl, setStep) {
-  setStep('<span class="active">Sign payment in MetaMask...</span>');
-  btnLabel.innerHTML = '<span class="spinner"></span> Sign in MetaMask...';
+  setStep('<span class="active">Sign payment in your wallet...</span>');
+  btnLabel.innerHTML = '<span class="spinner"></span> Sign in wallet...';
 
   const now = Math.floor(Date.now() / 1000);
   const validAfterBuffer = 30;
@@ -871,7 +1337,7 @@ async function payAndFetchEvm(endpoint, net, path, paymentRequired, req, card, b
   };
 
   const signature = await signer.signTypedData(domain, types, message);
-  addLog(endpoint + ': payment signed by MetaMask (EIP-3009)', 'ok');
+  addLog(endpoint + ': payment signed (EIP-3009 via ' + walletLabel() + ')', 'ok');
 
   setStep('<span class="active">Sending payment to server...</span>');
   btnLabel.innerHTML = '<span class="spinner"></span> Paying...';
@@ -925,6 +1391,8 @@ async function payAndFetchEvm(endpoint, net, path, paymentRequired, req, card, b
 
 async function payAndFetch(endpoint) {
   if (!signer) { addLog('Connect your wallet first', 'warn'); return; }
+  const blockReason = walletConnectBlockedReason(activeNetwork(), walletType || selectedWalletType());
+  if (blockReason) { addLog(blockReason, 'err'); return; }
   await ensureSelectedNetwork();
 
   const net = activeNetwork();

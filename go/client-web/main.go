@@ -9,11 +9,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
 
-//go:embed templates/index.html static/wauth-sign.js
+//go:embed templates/index.html static/wauth-sign.js static/walletconnect-bridge.js
 var templatesFS embed.FS
 
 var serverURL string
@@ -34,16 +35,27 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", handleIndex)
 	mux.HandleFunc("/static/wauth-sign.js", handleWauthSignJS)
+	mux.HandleFunc("/static/walletconnect-bridge.js", handleWalletConnectBridgeJS)
 	mux.HandleFunc("/api/discover", handleDiscover)
 	mux.HandleFunc("/api/pay", handlePay)
 
-	fmt.Printf("x402 Web Demo (MetaMask) on http://localhost:%s\n", port)
-	fmt.Printf("  Proxying to: %s\n\n", serverURL)
+	fmt.Printf("x402 Web Demo on http://localhost:%s\n", port)
+	fmt.Printf("  Proxying to: %s\n", serverURL)
+	if strings.TrimSpace(os.Getenv("WALLETCONNECT_PROJECT_ID")) == "" {
+		fmt.Printf("  WalletConnect: set WALLETCONNECT_PROJECT_ID in .env (https://cloud.reown.com)\n")
+	}
+	fmt.Println()
 
 	if err := http.ListenAndServe(":"+port, mux); err != nil {
 		fmt.Printf("Failed to start: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+type pageData struct {
+	WalletConnectProjectID template.JS
+	WauthEvmRpcURL         template.JS
+	WauthCosmosRestURL     template.JS
 }
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -56,11 +68,26 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
 	}
-	tmpl.Execute(w, nil)
+	wcID, _ := json.Marshal(strings.TrimSpace(os.Getenv("WALLETCONNECT_PROJECT_ID")))
+	wauthRPC, _ := json.Marshal(strings.TrimSpace(os.Getenv("WAUTH_EVM_RPC_URL")))
+	wauthREST, _ := json.Marshal(strings.TrimSpace(os.Getenv("WAUTH_COSMOS_REST_URL")))
+	tmpl.Execute(w, pageData{
+		WalletConnectProjectID: template.JS(wcID),
+		WauthEvmRpcURL:         template.JS(wauthRPC),
+		WauthCosmosRestURL:     template.JS(wauthREST),
+	})
 }
 
 func handleWauthSignJS(w http.ResponseWriter, r *http.Request) {
-	b, err := templatesFS.ReadFile("static/wauth-sign.js")
+	serveEmbeddedJS(w, "static/wauth-sign.js")
+}
+
+func handleWalletConnectBridgeJS(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedJS(w, "static/walletconnect-bridge.js")
+}
+
+func serveEmbeddedJS(w http.ResponseWriter, path string) {
+	b, err := templatesFS.ReadFile(path)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
