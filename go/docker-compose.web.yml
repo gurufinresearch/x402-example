@@ -3,9 +3,7 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
-    environment:
-      PORT: "4021"
-      FACILITATOR_URL: "http://x402-facilitator:4020"
+    env_file: .env
     networks:
       - x402-example
 
@@ -13,9 +11,7 @@ services:
     build:
       context: .
       dockerfile: client-web/Dockerfile
-    environment:
-      SERVER_URL: http://server:4021
-      WEB_PORT: "4022"
+    env_file: .env
     ports:
       - "4022:4022"
     depends_on:

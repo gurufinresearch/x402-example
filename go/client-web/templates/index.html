@@ -875,7 +875,7 @@ async function getWalletConnectProvider() {
       wcProvider.on('chainChanged', function () {
         if (walletType !== 'walletconnect' || !walletAddress) return;
         provider = new ethers.BrowserProvider(wcProvider);
-        provider.getSigner().then(function (s) { signer = s; });
+        signer = new ethers.JsonRpcSigner(provider, walletAddress);
         updateWalletUI();
       });
       wcProvider.on('disconnect', function () {
@@ -945,7 +945,14 @@ async function initProvider(account) {
   const eth = activeEip1193();
   if (!eth) throw new Error('No wallet provider');
   provider = new ethers.BrowserProvider(eth);
-  signer = await provider.getSigner();
+  // Construct the signer directly with the known address instead of calling
+  // getSigner() which internally calls eth_accounts. WalletConnect returns
+  // eth_accounts filtered by the currently active chain; if Keplr approved
+  // only optional chains (e.g. Sepolia) but the WC provider's active chain is
+  // the primary one, eth_accounts returns [] and getSigner() throws
+  // "no such account". JsonRpcSigner routes all signing calls through the
+  // provider normally - it just skips the address-lookup step.
+  signer = new ethers.JsonRpcSigner(provider, account);
   walletAddress = account;
   await ensureSelectedNetwork();
   updateWalletUI();
@@ -990,7 +997,7 @@ async function ensureSelectedNetwork() {
     }
   }
   provider = new ethers.BrowserProvider(eth);
-  signer = await provider.getSigner();
+  signer = new ethers.JsonRpcSigner(provider, walletAddress);
 }
 
 /** Direct chain RPC for read-only calls (avoids WalletConnect rpc.walletconnect.org on custom chains). */
