@@ -1036,16 +1036,16 @@ async function fetchErc20Balance(net, ownerAddress) {
   return token.balanceOf(ownerAddress);
 }
 
-/** Cosmos bank module: native denom balance via REST (LCD), not ERC-20. */
-async function fetchCosmosBankBalance(restBase, bech32Addr, denom) {
-  const base = String(restBase).replace(/\/$/, '');
-  const url = base + '/cosmos/bank/v1beta1/balances/' + encodeURIComponent(bech32Addr);
+/** Cosmos bank module: native denom balance via server-side proxy.
+ * Proxied to avoid mixed-content blocks when the page is on HTTPS but the
+ * Cosmos REST endpoint is HTTP. */
+async function fetchCosmosBankBalance(_restBase, bech32Addr, denom) {
+  const url = '/api/cosmos-balance?address=' + encodeURIComponent(bech32Addr) + '&denom=' + encodeURIComponent(denom);
   const res = await fetch(url);
-  if (!res.ok) throw new Error('bank balances HTTP ' + res.status);
+  if (!res.ok) throw new Error('cosmos-balance proxy HTTP ' + res.status);
   const data = await res.json();
-  const list = data.balances || [];
-  const hit = list.find(function (b) { return b.denom === denom; });
-  return hit ? String(hit.amount) : '0';
+  if (data.error) throw new Error(data.error);
+  return String(data.amount || '0');
 }
 
 async function walletBech32ForNetwork(net) {

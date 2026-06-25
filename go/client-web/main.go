@@ -18,6 +18,7 @@ import (
 var templatesFS embed.FS
 
 var serverURL string
+var wauthCosmosRestURL string
 
 func main() {
 	godotenv.Load()
@@ -26,6 +27,8 @@ func main() {
 	if serverURL == "" {
 		serverURL = "http://localhost:4021"
 	}
+
+	wauthCosmosRestURL = strings.TrimRight(os.Getenv("WAUTH_COSMOS_REST_URL"), "/")
 
 	port := os.Getenv("WEB_PORT")
 	if port == "" {
@@ -38,6 +41,7 @@ func main() {
 	mux.HandleFunc("/static/walletconnect-bridge.js", handleWalletConnectBridgeJS)
 	mux.HandleFunc("/api/discover", handleDiscover)
 	mux.HandleFunc("/api/pay", handlePay)
+	mux.HandleFunc("/api/cosmos-balance", handleCosmosBalance)
 
 	fmt.Printf("x402 Web Demo on http://localhost:%s\n", port)
 	fmt.Printf("  Proxying to: %s\n", serverURL)
@@ -236,6 +240,52 @@ func handlePay(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
+}
+
+// handleCosmosBalance proxies Cosmos bank balance lookups server-side so the
+// browser never fetches the (potentially HTTP) Cosmos REST URL directly,
+// avoiding mixed-content blocks on HTTPS deployments.
+func handleCosmosBalance(w http.ResponseWriter, r *http.Request) {
+	if wauthCosmosRestURL == "" {
+		writeErr(w, "WAUTH_COSMOS_REST_URL not configured")
+		return
+	}
+	address := r.URL.Query().Get("address")
+	denom := r.URL.Query().Get("denom")
+	if address == "" || denom == "" {
+		writeErr(w, "address and denom are required")
+		return
+	}
+
+	url := wauthCosmosRestURL + "/cosmos/bank/v1beta1/balances/" + address
+	resp, err := http.Get(url)
+	if err != nil {
+		writeErr(w, "cosmos REST fetch failed: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	var data struct {
+		Balances []struct {
+			Denom  string `json:"denom"`
+			Amount string `json:"amount"`
+		} `json:"balances"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		writeErr(w, "failed to parse cosmos response")
+		return
+	}
+
+	amount := "0"
+	for _, b := range data.Balances {
+		if b.Denom == denom {
+			amount = b.Amount
+			break
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"amount": amount})
 }
 
 func writeErr(w http.ResponseWriter, msg string) {
